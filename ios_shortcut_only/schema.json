@@ -2,19 +2,35 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "translation": { "type": "string", "description": "[日本語必須] この場面の意訳" },
-    "english_definition":     { "type": "string", "description": "[ENGLISH ONLY] 簡潔な英英定義(≤30語推奨)" },
-    "japanese_meaning":       { "type": "string", "description": "[日本語必須] 文脈上の最適訳と説明" },
+    "contextual_translation": { "type": "string", "description": "[日本語必須] この場面の意訳" },
+    "precise_translation":    { "type": "string", "description": "[日本語必須] 単語の正確な訳" },
+    "frequency_rating":       { "type": "integer", "minimum": 1, "maximum": 5, "description": "出現頻度/重要度(1-5)" },
     "ipa":                    { "type": "string", "description": "発音記号(米)" },
     "part_of_speech":         { "type": "string", "description": "[ENGLISH ONLY] 品詞" },
-    "example_sentence":       { "type": "string", "description": "[英語+日本語] 例文「英語文（日本語訳）」" }
+    "english_definition":     { "type": "string", "description": "[ENGLISH ONLY] 簡潔な英英定義(≤30語推奨)" },
+    "japanese_meaning":       { "type": "string", "description": "[日本語必須] 文脈上の最適訳と説明" },
+    "example_sentence":       { "type": "string", "description": "[英語+日本語] 例文「英語文（日本語訳）」" },
+    "core_meaning":           { "type": "string", "description": "[日本語必須] 核となる意味や語源", "default": "" },
+    "antonyms":               { "type": "array", "items": { "type": "string" }, "description": "[ENGLISH ONLY] 対義語リスト", "default": [] },
+    "synonyms":               { "type": "array", "items": { "type": "string" }, "description": "[ENGLISH ONLY] 類義語リスト", "default": [] },
+    "slang":                  { "type": "string", "description": "[英語+日本語] スラング説明", "default": "" },
+    "idioms":                 { "type": "string", "description": "[英語+日本語] 熟語・連語の説明", "default": "" },
+    "japanese_usage":         { "type": "string", "description": "[日本語必須] カタカナ英語等の馴染み", "default": "" },
+    "memory_aids":            { "type": "string", "description": "[日本語必須] 覚え方", "default": "" },
+    "terminology":            { "type": "string", "description": "[日本語必須] IT/プログラミング/マーケ用途", "default": "" },
+    "explanation":            { "type": "string", "description": "[日本語必須] 最終説明＆総括" }
   },
   "required": [
-    "translation",
-    "english_definition",
-    "japanese_meaning",
+    "contextual_translation",
+    "precise_translation",
+    "frequency_rating",
     "ipa",
     "part_of_speech",
-    "example_sentence"
+    "english_definition",
+    "japanese_meaning",
+    "example_sentence",
+    "explanation",
+    "synonyms",
+    "antonyms"
   ]
 }

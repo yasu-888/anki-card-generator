@@ -1,9 +1,10 @@
 [project]
-name = "anki-card-generator-public"
+name = "anki-card-generator"
 version = "0.1.0"
-description = "Add your description here"
+description = "iOS ショートカットから Gemini で Anki カードを生成する Cloud Run Functions"
+license = "MIT"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "flask==2.3.3",
     "functions-framework==3.4.0",
@@ -11,4 +12,9 @@ dependencies = [
     "gtts==2.5.4",
     "pydantic==2.10.6",
     "requests>=2.32.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
 ]

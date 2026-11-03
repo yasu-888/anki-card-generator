@@ -29,3 +29,9 @@ Thumbs.db
 # Project specific
 .python-version
 uv.lock
+
+# 個人用の作業メモと書き出しスクリプト。デプロイには要らない
+private/
+
+# テストは本番に要らない
+tests/

@@ -1,10 +1,11 @@
 # Anki カードジェネレーター
 
 ## 概要
-iOSショートカットによって、iPhoneから[Anki](https://apps.ankiweb.net/)カードを自動で生成するツールです。
-ショートカットも含めたフローの全体像については、[note]() を参照してください。
 
-### 処理フロー
+iOSショートカットによって、iPhoneから[Anki](https://apps.ankiweb.net/)カードを自動で生成するツールです。
+ショートカットも含めたシステム全体像は [docs/flow-diagram.md](docs/flow-diagram.md) を参照してください。
+
+## 処理フロー
 
 ```mermaid
 flowchart TD
@@ -34,7 +35,10 @@ flowchart TD
     style NotionSave fill:#f5f5f5,stroke:#999,stroke-width:2px,stroke-dasharray: 5 5
 ```
 
-### 生成される情報
+## 主な機能
+
+**生成される情報**
+
 - 意訳・正確な訳、発音記号（IPA）、品詞、英英定義
 - 類義語・対義語、例文、覚え方のコツ
 - スラング・イディオム・熟語の説明
@@ -45,10 +49,36 @@ flowchart TD
   - ★★★/★★★★ → `Immersion::02-Common`
   - ★/★★ → `Immersion::03-Rare`
 
+---
+
+## プロジェクト構成
+
+- **main.py** — Cloud Run Functions のエントリポイント
+- **app/** — 実装本体（Gemini API による単語分析、[gTTS](https://github.com/pndurette/gTTS) による音声生成、Anki/Notion データベースへの整形と保存、API キーの照合）
+- **tests/** — 振る舞いテスト（`uv run pytest` で実行）
+- **AnkiCardDesign/** — 生成したカードを表示する Anki のノートタイプ用テンプレート（表面・裏面の HTML）
+- **ios_shortcut_only/** — Cloud Run を使わず、iOS ショートカットから直接 Gemini を呼ぶ場合の貼り付け用素材（[README](ios_shortcut_only/README.md)）
+
+iOS ショートカット本体はこのリポジトリでは配布していません。ショートカットの「URL の内容を取得」で、
+下の[リクエストのテスト](#4-リクエストのテスト)と同じ JSON とヘッダーを POST し、返ってきた `anki_template` と音声（`audio_base64`）を Obsidian に保存する構成です。
+
+---
+
+## 認証・費用・データの扱い
+
+- **認証**: 関数は iOS ショートカットから呼ぶため URL を公開します（`--allow-unauthenticated`）。その代わり、
+  `Authorization: Bearer <API キー>` が環境変数 `CARD_GENERATOR_API_KEY` と一致しない呼び出しは 401 で拒否します。
+  キーが無いと、URL を知った誰でも Gemini の呼び出し（課金）を起こせます。キーは他人に渡さないでください。
+- **費用**: Cloud Run・Secret Manager・Gemini API の利用料がかかります。Gemini API は無料枠を超えると失敗するか、
+  有料のプロジェクトでは従量課金になります（[料金](https://ai.google.dev/gemini-api/docs/pricing)）。
+- **データ**: 入力した文章と単語は Gemini API に送られます。無料枠（Unpaid Services）では、送った内容と応答が
+  Google の製品改善に使われ、人が読むことがあります（[Gemini API Additional Terms of Service](https://aistudio.google.com/docs/terms)）。
+  音声は gTTS が Google 翻訳の読み上げに文章を送って作ります。Notion を使う場合は、生成したカードの内容が Notion に保存されます。
 
 ---
 
 ## 導入方法
+
 ### 前提条件
 
 1. **Google Cloudのプロジェクトを作成済み**
@@ -64,47 +94,69 @@ flowchart TD
 ### ローカルテスト
 
 #### 1. 依存関係のインストール
+
+Python は **3.12 系** を使用してください（Cloud Run の `python312` と一致させるため）。
+
 ```bash
 uv sync
 ```
 
 #### 2. 環境変数の設定
+
 ```bash
 export GEMINI_API_KEY=[取得したAPIキー]
 export GEMINI_MODEL=gemini-2.0-flash
+export CARD_GENERATOR_API_KEY=[呼び出し側と共有する任意の文字列]
 ```
 
 #### 3. ローカルサーバーの起動
+
 ```bash
 uv run functions-framework --target=main_function --debug
 ```
 
 #### 4. リクエストのテスト
+
 ```bash
 curl -X POST http://localhost:8080/ \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $CARD_GENERATOR_API_KEY" \
   -d '{
+    "target_deck_name": "Immersion",
     "sentence": "This is a test sentence.",
     "word": "test",
     "tag": "Other"
   }'
 ```
 
+自動テストの実行：
+
+```bash
+uv run pytest
+```
+
 ### デプロイ手順
-依存関係を変更した場合は、`requirements.txt` を更新してください：
+
+1. Secret Manager に 2 つの secret を作る。名前は任意で、下のコマンドの `[...]` を置き換える。
+   - Gemini API キー（例: `[GEMINI_API_KEY_SECRET]`）
+   - 呼び出し側と共有する API キー（例: `[CARD_GENERATOR_API_KEY_SECRET]`）。ランダムな値を作って登録する:
+
+   ```bash
+   openssl rand -base64 32 | tr -d '\n' | gcloud secrets create [CARD_GENERATOR_API_KEY_SECRET] --data-file=-
+   ```
+
+   Cloud Run の実行サービスアカウントに、両方の secret への `roles/secretmanager.secretAccessor` を付ける。
+
+2. 依存関係を変更した場合は、`requirements.txt` を更新。
+
 ```bash
 uv export --format requirements-txt > requirements.txt
 ```
+
 ※ このプロジェクトでは `pyproject.toml` + `uv` を使用していますが、Cloud Run のビルドパックは `requirements.txt` のみをサポートしているため。
 
+#### デプロイコマンド
 
-#### 1. 環境変数の設定
-```bash
-_GEMINI_API_KEY=[取得したAPIキー]
-_GCP_PROJECT_ID=[GoogleCloudのプロジェクトID]
-```
-
-#### 2. デプロイコマンドの実行
 ```bash
 gcloud beta run deploy anki-card-generator \
   --source . \
@@ -114,24 +166,27 @@ gcloud beta run deploy anki-card-generator \
   --memory 512Mi \
   --timeout 300s \
   --allow-unauthenticated \
-  --set-env-vars=GEMINI_API_KEY=$_GEMINI_API_KEY,GCP_PROJECT_ID=$_GCP_PROJECT_ID,GEMINI_MODEL=gemini-2.0-flash
+  --set-env-vars=GEMINI_MODEL=gemini-3-flash-preview \
+  --update-secrets=GEMINI_API_KEY=[GEMINI_API_KEY_SECRET]:latest,CARD_GENERATOR_API_KEY=[CARD_GENERATOR_API_KEY_SECRET]:latest
 ```
 
-#### 3. デプロイ後のサービスURLを取
+#### 3. デプロイ後のサービスURLを取得
+
 ```bash
 gcloud run services describe anki-card-generator --region=asia-northeast1 --format="value(status.url)"
 ```
-→ この取得したURLを iOSショートカットで使用します。
 
+→ この取得したURLを iOSショートカットで使用します。ショートカットのリクエストには
+`Authorization: Bearer [CARD_GENERATOR_API_KEY_SECRET の値]` ヘッダーを付けてください。
 
 ---
-
 
 ## Notionを使用する場合
 
 以下の追加設定をすることで、生成したカード情報をNotionデータベースにも保存することができます。
 
 ### 前提条件
+
 1. **Notionインテグレーションの作成**
    - [Notion Integrations](https://www.notion.so/my-integrations) でインテグレーションを作成
    - APIトークンを取得
@@ -145,39 +200,41 @@ gcloud run services describe anki-card-generator --region=asia-northeast1 --form
 
    以下のプロパティ（フィールド）を作成してください：
 
-   | フィールド名 | タイプ | 説明 |
-   |-------------|--------|------|
-   | Word | Title | 単語（タイトルフィールド） |
-   | Sentence | Rich Text | 元の文章 |
-   | Tags | Multi-select | タグ |
-   | NaturalJapanese | Rich Text | 自然な日本語訳 |
-   | Japanese | Rich Text | 正確な日本語訳 |
-   | Idioms | Rich Text | イディオム |
-   | Slang | Rich Text | スラング |
-   | RatingNum | Number | 頻度レーティング（数値） |
-   | Rating | Select | 頻度レーティング（星） |
-   | Definition | Rich Text | 英語の定義 |
-   | JapaneseMeaning | Rich Text | 日本語の意味 |
-   | IPA | Rich Text | 発音記号 |
-   | PartOfSpeech | Select | 品詞 |
-   | ExampleSentence | Rich Text | 例文 |
-   | ≈ synonyms | Rich Text | 類義語 |
-   | ↔︎ antonyms | Rich Text | 対義語 |
-   | Core | Rich Text | 核となる意味 |
-   | MemoryAids | Rich Text | 記憶のヒント |
-   | JapaneseUsage | Rich Text | 日本語での使用例 |
-   | Terminology | Rich Text | 専門用語 |
-   | Obsidian | URL | Obsidianリンク |
-   | Movie | URL | PlayPhrase.meリンク |
-   | AnkiDeck | Rich Text | Ankiデッキ名 |
-   | id | Rich Text | ジョブID |
+   | フィールド名    | タイプ       | 説明                       |
+   | --------------- | ------------ | -------------------------- |
+   | Word            | Title        | 単語（タイトルフィールド） |
+   | Sentence        | Rich Text    | 元の文章                   |
+   | Tags            | Multi-select | タグ                       |
+   | NaturalJapanese | Rich Text    | 自然な日本語訳             |
+   | Japanese        | Rich Text    | 正確な日本語訳             |
+   | Idioms          | Rich Text    | イディオム                 |
+   | Slang           | Rich Text    | スラング                   |
+   | RatingNum       | Number       | 頻度レーティング（数値）   |
+   | Rating          | Select       | 頻度レーティング（星）     |
+   | Definition      | Rich Text    | 英語の定義                 |
+   | JapaneseMeaning | Rich Text    | 日本語の意味               |
+   | IPA             | Rich Text    | 発音記号                   |
+   | PartOfSpeech    | Select       | 品詞                       |
+   | ExampleSentence | Rich Text    | 例文                       |
+   | ≈ synonyms      | Rich Text    | 類義語                     |
+   | ↔︎ antonyms      | Rich Text    | 対義語                     |
+   | Core            | Rich Text    | 核となる意味               |
+   | MemoryAids      | Rich Text    | 記憶のヒント               |
+   | JapaneseUsage   | Rich Text    | 日本語での使用例           |
+   | Terminology     | Rich Text    | 専門用語                   |
+   | Obsidian        | URL          | Obsidianリンク             |
+   | Movie           | URL          | PlayPhrase.meリンク        |
+   | AnkiDeck        | Rich Text    | Ankiデッキ名               |
+   | id              | Rich Text    | ジョブID                   |
 
 ### ローカルテスト（Notion使用時）
 
 環境変数に以下を追加：
+
 ```bash
 export GEMINI_API_KEY=[取得したAPIキー]
 export GEMINI_MODEL=gemini-2.0-flash
+export CARD_GENERATOR_API_KEY=[呼び出し側と共有する任意の文字列]
 export USE_NOTION=true
 export NOTION_TOKEN=[取得したNotionトークン]
 export NOTION_DB_ID=[NotionデータベースID]
@@ -185,16 +242,6 @@ export NOTION_DB_ID=[NotionデータベースID]
 
 ### デプロイ（Notion使用時）
 
-#### 1. 環境変数の設定
-```bash
-_GEMINI_API_KEY=[取得したAPIキー]
-_GCP_PROJECT_ID=[GoogleCloudのプロジェクトID]
-_USE_NOTION=true
-_NOTION_TOKEN=[取得したNotionトークン]
-_NOTION_DB_ID=[NotionデータベースID]
-```
-
-#### 2. デプロイコマンドの実行
 ```bash
 gcloud beta run deploy anki-card-generator \
   --source . \
@@ -204,5 +251,14 @@ gcloud beta run deploy anki-card-generator \
   --memory 512Mi \
   --timeout 300s \
   --allow-unauthenticated \
-  --set-env-vars=GEMINI_API_KEY=$_GEMINI_API_KEY,GCP_PROJECT_ID=$_GCP_PROJECT_ID,GEMINI_MODEL=gemini-2.0-flash,USE_NOTION=$_USE_NOTION,NOTION_TOKEN=$_NOTION_TOKEN,NOTION_DB_ID=$_NOTION_DB_ID
+  --set-env-vars=GEMINI_MODEL=gemini-3-flash-preview,USE_NOTION=true \
+  --update-secrets=GEMINI_API_KEY=[GEMINI_API_KEY_SECRET]:latest,CARD_GENERATOR_API_KEY=[CARD_GENERATOR_API_KEY_SECRET]:latest,NOTION_DB_ID=[NOTION_DB_ID_SECRET]:latest,NOTION_TOKEN=[NOTION_TOKEN_SECRET]:latest
 ```
+
+Notion のトークンとデータベース ID も Secret Manager に置き、`[NOTION_..._SECRET]` をその名前に置き換えてください。
+
+---
+
+## ライセンス
+
+[MIT License](LICENSE)。`AnkiCardDesign/` と `ios_shortcut_only/` のテンプレート・プロンプトも対象です。
