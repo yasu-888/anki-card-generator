@@ -27,4 +27,4 @@ AI がこのリポジトリで作業するときのルール。
 ## 検証
 
 - テスト: `uv run pytest`（外部 API はモック済み、ネットワーク不要）
-- 依存変更時: `uv export --format requirements-txt > requirements.txt` を忘れない（Cloud Run buildpack は pyproject 非対応。詳細は README）。
+- 依存変更時: `uv export --format requirements-txt --no-dev > requirements.txt` を忘れない（Cloud Run buildpack は pyproject 非対応。詳細は README）。

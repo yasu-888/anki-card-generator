@@ -1,37 +1,25 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
+# gcloud builds submit / gcloud run deploy --source で送るソース。このファイルがあると .gitignore は読まれない。
+.gcloudignore
+.git/
+.github/
+.gitignore
 .venv/
 venv/
-ENV/
-
-# IDEs
+__pycache__/
+*.py[cod]
+.pytest_cache/
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
-
-# OS
 .DS_Store
-Thumbs.db
-
-# Git
-.git/
-.gitignore
-
-# Claude
 .claude/
-
-# Project specific
+# 個人の値・作業メモ・書き出しスクリプト
+private/
+# GitHub Actions の auth が作業ディレクトリに置く資格情報
+gha-creds-*.json
+# 本番に要らないもの（buildpack は requirements.txt を使う）
+tests/
+docs/
+AnkiCardDesign/
+ios_shortcut_only/
 .python-version
 uv.lock
-
-# 個人用の作業メモと書き出しスクリプト。デプロイには要らない
-private/
-
-# テストは本番に要らない
-tests/

@@ -19,16 +19,12 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def reset_gemini_singleton():
-    """GeminiClient シングルトンをテストごとにリセットする。"""
-    # main モジュールが既にロード済みの場合はシングルトンをリセット
-    if "main" in sys.modules:
-        sys.modules["main"].GeminiClient._instance = None
-        sys.modules["main"].GeminiClient._model = None
-    yield
-    if "main" in sys.modules:
-        sys.modules["main"].GeminiClient._instance = None
-        sys.modules["main"].GeminiClient._model = None
+def reset_gemini_clients(monkeypatch):
+    """Gemini の Client と経路の順序はインスタンス内で使い回すので、テストごとに空にする。"""
+    import app.gemini
+
+    monkeypatch.setattr(app.gemini, "_clients", {})
+    monkeypatch.setattr(app.gemini, "_prefer_agent_platform", False)
 
 
 @pytest.fixture(scope="session")
@@ -48,9 +44,6 @@ def main_module(tmp_path_factory):
 def main_mod(main_module, monkeypatch):
     """各テストで使う main モジュール参照 + 共通環境変数セット。"""
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
-    # シングルトンリセット
-    main_module.GeminiClient._instance = None
-    main_module.GeminiClient._model = None
     return main_module
 
 

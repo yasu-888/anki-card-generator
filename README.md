@@ -69,8 +69,10 @@ iOS ショートカット本体はこのリポジトリでは配布していま�
 - **認証**: 関数は iOS ショートカットから呼ぶため URL を公開します（`--allow-unauthenticated`）。その代わり、
   `Authorization: Bearer <API キー>` が環境変数 `CARD_GENERATOR_API_KEY` と一致しない呼び出しは 401 で拒否します。
   キーが無いと、URL を知った誰でも Gemini の呼び出し（課金）を起こせます。キーは他人に渡さないでください。
-- **費用**: Cloud Run・Secret Manager・Gemini API の利用料がかかります。Gemini API は無料枠を超えると失敗するか、
-  有料のプロジェクトでは従量課金になります（[料金](https://ai.google.dev/gemini-api/docs/pricing)）。
+- **費用**: Cloud Run・Cloud Build・Secret Manager の利用料がかかります。Gemini は無料枠の API キーを先に使い、
+  無料枠を使い切ったり失敗したりしたときだけ、実行サービスアカウントの権限で Agent Platform（旧 Vertex AI）の Gemini を
+  従量課金で呼びます（[Gemini API の料金](https://ai.google.dev/gemini-api/docs/pricing)、
+  [Agent Platform の料金](https://cloud.google.com/vertex-ai/generative-ai/pricing)）。
 - **データ**: 入力した文章と単語は Gemini API に送られます。無料枠（Unpaid Services）では、送った内容と応答が
   Google の製品改善に使われ、人が読むことがあります（[Gemini API Additional Terms of Service](https://aistudio.google.com/docs/terms)）。
   音声は gTTS が Google 翻訳の読み上げに文章を送って作ります。Notion を使う場合は、生成したカードの内容が Notion に保存されます。
@@ -89,7 +91,8 @@ iOS ショートカット本体はこのリポジトリでは配布していま�
 
 3. **Gemini APIキーを作成済み**
    - [Google AI Studio](https://aistudio.google.com/api-keys)でAPIキーを取得
-   - Google CloudのVertex AIを使用する方法もありますが、Google AI Studioであれば無料枠を活用できます
+   - 無料枠にするには、課金を有効にしていない project で発行する（課金のある project で発行したキーは有料枠になる。
+     [Billing](https://ai.google.dev/gemini-api/docs/billing)）
 
 ### ローカルテスト
 
@@ -137,47 +140,49 @@ uv run pytest
 
 ### デプロイ手順
 
-1. Secret Manager に 2 つの secret を作る。名前は任意で、下のコマンドの `[...]` を置き換える。
-   - Gemini API キー（例: `[GEMINI_API_KEY_SECRET]`）
-   - 呼び出し側と共有する API キー（例: `[CARD_GENERATOR_API_KEY_SECRET]`）。ランダムな値を作って登録する:
+デプロイ設定の正本は [cloudbuild.yaml](cloudbuild.yaml) です。Notion への保存を有効にした構成なので、
+Notion を使わない場合は `USE_NOTION=false` にしてください（`NOTION_*` は読まれなくなります）。
+
+1. 実行サービスアカウントを作り、Agent Platform を呼ぶ権限を付ける。
 
    ```bash
-   openssl rand -base64 32 | tr -d '\n' | gcloud secrets create [CARD_GENERATOR_API_KEY_SECRET] --data-file=-
+   gcloud iam service-accounts create anki-card-generator
+   gcloud projects add-iam-policy-binding [PROJECT_ID] \
+     --member=serviceAccount:anki-card-generator@[PROJECT_ID].iam.gserviceaccount.com --role=roles/aiplatform.user
    ```
 
-   Cloud Run の実行サービスアカウントに、両方の secret への `roles/secretmanager.secretAccessor` を付ける。
+2. Secret Manager に secret を作り、実行サービスアカウントに secret ごとの `roles/secretmanager.secretAccessor` を付ける。
+   名前を変える場合は `cloudbuild.yaml` の `--set-secrets` も合わせる。
+   - `gemini-free-api-key`: Gemini の API キー
+   - `notion-api-key`: Notion インテグレーションのトークン
+   - `anki-card-generator`: 呼び出し側（iOS ショートカット）と共有する API キー。ランダムな値にする:
 
-2. 依存関係を変更した場合は、`requirements.txt` を更新。
+     ```bash
+     head -c 32 /dev/urandom | base64 | tr -d '\n=+/' | gcloud secrets create anki-card-generator --data-file=-
+     ```
 
-```bash
-uv export --format requirements-txt > requirements.txt
-```
+3. 依存関係を変更した場合は、`requirements.txt` を更新する（Cloud Run の buildpack は `pyproject.toml` に対応しておらず、`requirements.txt` を読むため）。
 
-※ このプロジェクトでは `pyproject.toml` + `uv` を使用していますが、Cloud Run のビルドパックは `requirements.txt` のみをサポートしているため。
+   ```bash
+   uv export --format requirements-txt --no-dev > requirements.txt
+   ```
 
-#### デプロイコマンド
+4. デプロイする。
 
-```bash
-gcloud beta run deploy anki-card-generator \
-  --source . \
-  --function main_function \
-  --base-image python312 \
-  --region asia-northeast1 \
-  --memory 512Mi \
-  --timeout 300s \
-  --allow-unauthenticated \
-  --set-env-vars=GEMINI_MODEL=gemini-3-flash-preview \
-  --update-secrets=GEMINI_API_KEY=[GEMINI_API_KEY_SECRET]:latest,CARD_GENERATOR_API_KEY=[CARD_GENERATOR_API_KEY_SECRET]:latest
-```
+   ```bash
+   gcloud builds submit --config cloudbuild.yaml \
+     --substitutions=_NOTION_DB_ID=[NotionデータベースID],_RUNTIME_SERVICE_ACCOUNT=anki-card-generator@[PROJECT_ID].iam.gserviceaccount.com
+   ```
 
-#### 3. デプロイ後のサービスURLを取得
+   Cloud Build を動かすサービスアカウント（既定は Compute Engine の既定のサービスアカウント）に、
+   実行サービスアカウントへの `roles/iam.serviceAccountUser` が要ります。
 
-```bash
-gcloud run services describe anki-card-generator --region=asia-northeast1 --format="value(status.url)"
-```
+5. サービスの URL を取得し、iOS ショートカットで使う。リクエストには
+   `Authorization: Bearer [anki-card-generator の値]` ヘッダーを付ける。
 
-→ この取得したURLを iOSショートカットで使用します。ショートカットのリクエストには
-`Authorization: Bearer [CARD_GENERATOR_API_KEY_SECRET の値]` ヘッダーを付けてください。
+   ```bash
+   gcloud run services describe anki-card-generator --region=asia-northeast1 --format="value(status.url)"
+   ```
 
 ---
 
@@ -242,20 +247,8 @@ export NOTION_DB_ID=[NotionデータベースID]
 
 ### デプロイ（Notion使用時）
 
-```bash
-gcloud beta run deploy anki-card-generator \
-  --source . \
-  --function main_function \
-  --base-image python312 \
-  --region asia-northeast1 \
-  --memory 512Mi \
-  --timeout 300s \
-  --allow-unauthenticated \
-  --set-env-vars=GEMINI_MODEL=gemini-3-flash-preview,USE_NOTION=true \
-  --update-secrets=GEMINI_API_KEY=[GEMINI_API_KEY_SECRET]:latest,CARD_GENERATOR_API_KEY=[CARD_GENERATOR_API_KEY_SECRET]:latest,NOTION_DB_ID=[NOTION_DB_ID_SECRET]:latest,NOTION_TOKEN=[NOTION_TOKEN_SECRET]:latest
-```
-
-Notion のトークンとデータベース ID も Secret Manager に置き、`[NOTION_..._SECRET]` をその名前に置き換えてください。
+[デプロイ手順](#デプロイ手順)のとおりです。トークンは `notion-api-key`、データベース ID は秘密ではないので
+substitutions の `_NOTION_DB_ID` で渡します。
 
 ---
 

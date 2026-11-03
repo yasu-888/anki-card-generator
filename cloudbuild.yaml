@@ -1,0 +1,32 @@
+# Cloud Run functions のデプロイ設定の正本。
+#
+# 個人の値（project・Notion の DB ID・SA）は repo に置かず、substitutions で渡す:
+#   gcloud builds submit --config cloudbuild.yaml --project <PROJECT_ID> \
+#     --substitutions=_NOTION_DB_ID=<Notion データベース ID>,_RUNTIME_SERVICE_ACCOUNT=<実行時の SA のメールアドレス>
+# API キーは Secret Manager の secret 名だけを書く。Gemini と Notion はアプリをまたいで共用する secret、
+# anki-card-generator はこのアプリ専用（iOS ショートカットが Authorization: Bearer で送る値）。
+steps:
+  - id: anki-card-generator
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - anki-card-generator
+      - --source=.
+      - --function=main_function
+      - --base-image=python312
+      - --project=$PROJECT_ID
+      - --region=asia-northeast1
+      - --memory=512Mi
+      - --timeout=300s
+      # iOS ショートカットから IAM 無しで呼ぶため公開する。呼び出しは CARD_GENERATOR_API_KEY で確かめる。
+      - --allow-unauthenticated
+      # PROJECT_ID は、無料枠を使い切ったときに実行 SA で呼ぶ Agent Platform の project。
+      - --set-env-vars=PROJECT_ID=$PROJECT_ID,GEMINI_MODEL=gemini-3-flash-preview,USE_NOTION=true,NOTION_DB_ID=${_NOTION_DB_ID}
+      - --set-secrets=GEMINI_API_KEY=gemini-free-api-key:latest,NOTION_TOKEN=notion-api-key:latest,CARD_GENERATOR_API_KEY=anki-card-generator:latest
+      - --service-account=${_RUNTIME_SERVICE_ACCOUNT}
+      - --quiet
+
+options:
+  logging: CLOUD_LOGGING_ONLY

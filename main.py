@@ -24,13 +24,12 @@ from app.formatting import (
     generate_unique_file_name,
     split_example_sentence,
 )
-from app.gemini import GeminiClient, analysis_words_by_gemini
+from app.gemini import analysis_words_by_gemini
 from app.notion import save_to_notion
 from app.prompting import create_prompt
 from app.schemas import WordAnalysis
 
 __all__ = [
-    "GeminiClient",
     "WordAnalysis",
     "analysis_words_by_gemini",
     "create_anki_template",
