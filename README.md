@@ -106,16 +106,17 @@ uv sync
 
 #### 2. 環境変数の設定
 
+[.env.example](.env.example) を `.env` に写し、`GEMINI_API_KEY` と `CARD_GENERATOR_API_KEY`（呼び出し側と共有する任意の文字列）を入れます。
+無料枠で失敗したときの Agent Platform 経由の呼び出しも試すなら、`PROJECT_ID` を入れて `gcloud auth application-default login` を済ませておきます。
+
 ```bash
-export GEMINI_API_KEY=[取得したAPIキー]
-export GEMINI_MODEL=gemini-2.0-flash
-export CARD_GENERATOR_API_KEY=[呼び出し側と共有する任意の文字列]
+cp .env.example .env
 ```
 
 #### 3. ローカルサーバーの起動
 
 ```bash
-uv run functions-framework --target=main_function --debug
+uv run --env-file .env functions-framework --target=main_function --debug
 ```
 
 #### 4. リクエストのテスト
@@ -123,7 +124,7 @@ uv run functions-framework --target=main_function --debug
 ```bash
 curl -X POST http://localhost:8080/ \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $CARD_GENERATOR_API_KEY" \
+  -H "Authorization: Bearer [.env の CARD_GENERATOR_API_KEY]" \
   -d '{
     "target_deck_name": "Immersion",
     "sentence": "This is a test sentence.",
@@ -234,16 +235,7 @@ Notion を使わない場合は `USE_NOTION=false` にしてください（`NOTI
 
 ### ローカルテスト（Notion使用時）
 
-環境変数に以下を追加：
-
-```bash
-export GEMINI_API_KEY=[取得したAPIキー]
-export GEMINI_MODEL=gemini-2.0-flash
-export CARD_GENERATOR_API_KEY=[呼び出し側と共有する任意の文字列]
-export USE_NOTION=true
-export NOTION_TOKEN=[取得したNotionトークン]
-export NOTION_DB_ID=[NotionデータベースID]
-```
+`.env` の `USE_NOTION` を `true` にし、`NOTION_TOKEN`（Notion トークン）と `NOTION_DB_ID`（データベース ID）を入れます。
 
 ### デプロイ（Notion使用時）
 

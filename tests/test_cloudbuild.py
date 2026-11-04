@@ -5,19 +5,11 @@
 """
 
 import re
-from pathlib import Path
 
 import yaml
 
-_ROOT = Path(__file__).resolve().parents[1]
-
-# os.environ.get("X") / os.environ["X"] と、必須変数のヘルパー _required("X")・真偽値の env_bool("X") を拾う。
-_READ_PATTERNS = [
-    re.compile(r"""os\.environ\.get\(\s*["']([A-Z][A-Z0-9_]*)["']"""),
-    re.compile(r"""os\.environ\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]"""),
-    re.compile(r"""_required\(\s*["']([A-Z][A-Z0-9_]*)["']"""),
-    re.compile(r"""env_bool\(\s*["']([A-Z][A-Z0-9_]*)["']"""),
-]
+from tests.env_names import ROOT as _ROOT
+from tests.env_names import names_read_by_code
 
 
 def _step():
@@ -37,15 +29,6 @@ def _pairs(flag):
     return {k: v for k, v in (pair.split("=", 1) for pair in value.split(",") if pair)}
 
 
-def _names_read_by_code():
-    names = set()
-    for path in [_ROOT / "main.py", *(_ROOT / "app").glob("*.py")]:
-        source = path.read_text(encoding="utf-8")
-        for pattern in _READ_PATTERNS:
-            names.update(pattern.findall(source))
-    return names
-
-
 def test_同名のCloudRunサービスへmain_functionをデプロイする():
     assert _step()["args"][:3] == ["run", "deploy", "anki-card-generator"]
     source = (_ROOT / "main.py").read_text(encoding="utf-8")
@@ -54,7 +37,7 @@ def test_同名のCloudRunサービスへmain_functionをデプロイする():
 
 def test_渡す環境変数とsecretがコードの読む名前と一致する():
     passed = set(_pairs("set-env-vars")) | set(_pairs("set-secrets"))
-    assert passed == _names_read_by_code()
+    assert passed == names_read_by_code()
 
 
 def test_secretは共用の名前とアプリ名の1つだけをlatestで参照する():
@@ -65,12 +48,13 @@ def test_secretは共用の名前とアプリ名の1つだけをlatestで参照�
     }
 
 
-def test_iOSショートカットから呼ぶので公開しAPIキーで守る():
+def test_iOSショートカットから呼ぶので公開する():
+    # 公開する代わりに CARD_GENERATOR_API_KEY で守る。secret を渡すことは上のテストが固定する。
     assert "--allow-unauthenticated" in _step()["args"]
-    assert "CARD_GENERATOR_API_KEY" in _pairs("set-secrets")
 
 
 def test_ソースの送信から個人の置き場と認証ファイルを外す():
     ignored = set((_ROOT / ".gcloudignore").read_text(encoding="utf-8").splitlines())
     # gha-creds-*.json は GitHub Actions の auth が作業ディレクトリに置く資格情報。
-    assert {"private/", "gha-creds-*.json"} <= ignored
+    # .env はローカルの実値。.gcloudignore があると .gitignore は読まれないので、ここにも要る。
+    assert {"private/", "gha-creds-*.json", ".env"} <= ignored

@@ -72,7 +72,9 @@ def _can_fall_back(error):
 
 def _generate(route, prompt):
     response = _client(route).models.generate_content(
-        model=os.environ.get("GEMINI_MODEL", "gemini-2.0-flash"),
+        # 既定のモデル名は持たない。持つと提供終了したモデルを黙って呼び続ける（gemini-2.0-flash は
+        # 2026-06-01 に提供終了した）。本番の値は cloudbuild.yaml、ローカルの値は .env にだけ置く。
+        model=_required("GEMINI_MODEL"),
         contents=prompt,
         config={
             "response_mime_type": "application/json",
@@ -88,6 +90,7 @@ def _generate(route, prompt):
 def analysis_words_by_gemini(prompt):
     global _prefer_agent_platform
     _required("GEMINI_API_KEY")  # 無料枠を先に試す決まりを、キーの渡し忘れで黙って崩さない
+    _required("GEMINI_MODEL")
     routes = ["developer-api", "agent-platform"]
     if _prefer_agent_platform:
         routes.reverse()

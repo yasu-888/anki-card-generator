@@ -33,9 +33,14 @@ def _analysis():
 
 
 def _api_error(code, message="", status=""):
-    return errors.APIError(
-        code, httpx.Response(code, json={"error": {"message": message, "status": status}})
-    )
+    # SDK が HTTP 応答から例外を作るのと同じ経路で作る。APIError のコンストラクタは
+    # 版で引数の形が変わる（1.5→2.x で message が None になりテストが誤って落ちた）。
+    response = httpx.Response(code, json={"error": {"message": message, "status": status}})
+    try:
+        errors.APIError.raise_for_response(response)
+    except errors.APIError as e:
+        return e
+    raise AssertionError(f"{code} で APIError が出ない")
 
 
 def _client(result):
@@ -97,6 +102,16 @@ class TestDeveloperApiFirst:
 
         with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
             gemini.analysis_words_by_gemini("prompt")
+
+    def test_GEMINI_MODELが未設定なら呼ばずに失敗する(self, routes, monkeypatch):
+        # 既定のモデル名を持つと、提供終了したモデルを黙って呼び続ける（gemini-2.0-flash で起きた）。
+        monkeypatch.delenv("GEMINI_MODEL")
+        clients = routes(_analysis(), _analysis())
+
+        with pytest.raises(RuntimeError, match="GEMINI_MODEL"):
+            gemini.analysis_words_by_gemini("prompt")
+
+        assert _calls(clients, "developer-api") == 0
 
 
 class TestFallbackToAgentPlatform:

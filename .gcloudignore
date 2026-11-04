@@ -14,6 +14,8 @@ __pycache__/
 .claude/
 # 個人の値・作業メモ・書き出しスクリプト
 private/
+# ローカル実行用の実値
+.env
 # GitHub Actions の auth が作業ディレクトリに置く資格情報
 gha-creds-*.json
 # 本番に要らないもの（buildpack は requirements.txt を使う）

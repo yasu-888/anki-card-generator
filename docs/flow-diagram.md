@@ -17,7 +17,7 @@ flowchart LR
     CloudRun --> Response[レスポンス受信<br/>Ankiカード + 音声データ]
 
     Response --> Obsidian[Obsidian<br/>ノート作成]
-    Response --> Notion[Notion<br/>データベース保存]
+    CloudRun -.USE_NOTION=true.-> Notion[Notion<br/>データベース保存<br/>Cloud Run がバックグラウンドで保存]
 
     Obsidian --> AnkiSync[Obsidian_to_Anki<br/>プラグイン]
 

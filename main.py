@@ -9,10 +9,6 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import functions_framework
-
-# requests を main 名前空間へ取り込む。テストが patch("main.requests.post") で
-# Notion 呼び出しをモックするため、参照を残す（app.notion も同じ module を共有する）。
-import requests  # noqa: F401
 from flask import jsonify
 
 from app.audio import generate_audio_clip

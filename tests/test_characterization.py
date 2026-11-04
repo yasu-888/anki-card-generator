@@ -1,51 +1,19 @@
 """
 Characterization tests for main.py
-観測可能な振る舞いを固定するテスト（code-as-spec 方針）。
-main.py は一切変更せず、テスト側でモックする。
+観測可能な振る舞い（HTTP の入出力、Anki / Notion へ渡す形）を固定するテスト（code-as-spec 方針）。
+外部 API（Gemini・gTTS・Notion）はテスト側でモックする。
 """
 
-import json
-import os
-import sys
-import importlib
-import unittest.mock as mock
+import threading
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import functions_framework
 import pytest
 
-# ---------------------------------------------------------------------------
-# Fixtures / helpers
-# ---------------------------------------------------------------------------
+import main
 
-
-@pytest.fixture(autouse=True)
-def reset_gemini_clients(monkeypatch):
-    """Gemini の Client と経路の順序はインスタンス内で使い回すので、テストごとに空にする。"""
-    import app.gemini
-
-    monkeypatch.setattr(app.gemini, "_clients", {})
-    monkeypatch.setattr(app.gemini, "_prefer_agent_platform", False)
-
-
-@pytest.fixture(scope="session")
-def main_module(tmp_path_factory):
-    """main モジュールを一度だけインポートする。"""
-    os.environ.setdefault("GEMINI_API_KEY", "test-gemini-key")
-    import importlib
-    if "main" in sys.modules:
-        return sys.modules["main"]
-    # google.genai の Client が API キーを検証しないよう、import 前にモック
-    with patch("google.genai.Client"):
-        import main as m
-    return m
-
-
-@pytest.fixture()
-def main_mod(main_module, monkeypatch):
-    """各テストで使う main モジュール参照 + 共通環境変数セット。"""
-    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
-    return main_module
-
+_STAR = "\u2605"  # 黒い星。レーティングの表示に使う
 
 # ---------------------------------------------------------------------------
 # generate_unique_file_name
@@ -53,8 +21,8 @@ def main_mod(main_module, monkeypatch):
 
 
 class TestGenerateUniqueFileName:
-    def test_日本語入力はascii_slug_と6桁hex_suffixになる(self, main_mod):
-        result = main_mod.generate_unique_file_name("承諾")
+    def test_日本語入力はascii_slug_と6桁hex_suffixになる(self):
+        result = main.generate_unique_file_name("承諾")
         # 日本語はASCIIに変換できないため slug は空になり "term-XXXXXX" になる
         parts = result.rsplit("-", 1)
         assert len(parts) == 2
@@ -63,8 +31,8 @@ class TestGenerateUniqueFileName:
         assert len(hex_part) == 6
         assert all(c in "0123456789abcdef" for c in hex_part)
 
-    def test_記号入り入力はascii_slugになる(self, main_mod):
-        result = main_mod.generate_unique_file_name("hello-world!")
+    def test_記号入り入力はascii_slugになる(self):
+        result = main.generate_unique_file_name("hello-world!")
         # "hello-world" → slug は "hello-world"
         parts = result.rsplit("-", 1)
         # hex suffix は末尾6文字
@@ -73,31 +41,31 @@ class TestGenerateUniqueFileName:
         slug_part = result[: -(6 + 1)]  # "-XXXXXX" を除いた部分
         assert slug_part == "hello-world"
 
-    def test_空文字列入力はtermにフォールバックする(self, main_mod):
-        result = main_mod.generate_unique_file_name("")
+    def test_空文字列入力はtermにフォールバックする(self):
+        result = main.generate_unique_file_name("")
         parts = result.rsplit("-", 1)
         assert parts[0] == "term"
         assert len(parts[1]) == 6
 
-    def test_記号のみ入力はtermにフォールバックする(self, main_mod):
-        result = main_mod.generate_unique_file_name("!!!###")
+    def test_記号のみ入力はtermにフォールバックする(self):
+        result = main.generate_unique_file_name("!!!###")
         parts = result.rsplit("-", 1)
         assert parts[0] == "term"
 
-    def test_50文字を超えるslugは50文字に切り詰められる(self, main_mod):
+    def test_50文字を超えるslugは50文字に切り詰められる(self):
         long_word = "a" * 60
-        result = main_mod.generate_unique_file_name(long_word)
+        result = main.generate_unique_file_name(long_word)
         # slug部分 + "-" + 6文字hex = 50 + 1 + 6 = 57 文字以内
         slug_part = result.rsplit("-", 1)[0]
         assert len(slug_part) <= 50
 
-    def test_ascii英数字入力はそのままslugになる(self, main_mod):
-        result = main_mod.generate_unique_file_name("test")
+    def test_ascii英数字入力はそのままslugになる(self):
+        result = main.generate_unique_file_name("test")
         assert result.startswith("test-")
         assert len(result.split("-")[-1]) == 6
 
-    def test_大文字は小文字に変換される(self, main_mod):
-        result = main_mod.generate_unique_file_name("Hello")
+    def test_大文字は小文字に変換される(self):
+        result = main.generate_unique_file_name("Hello")
         assert result.startswith("hello-")
 
 
@@ -130,36 +98,22 @@ def _make_response_dict(frequency_rating, example_sentence="I like it.（私は�
 
 
 class TestCreateFormattedDataDeckRouting:
-    def _call(self, main_mod, rating, deck_name="MyDeck"):
-        rd = _make_response_dict(rating)
-        return main_mod.create_formatted_data(
-            deck_name, "I love it.", "love", "love-abc123", rd, "base64data", "![[love-abc123-example.mp3]]"
+    @pytest.mark.parametrize(
+        ("rating", "deck"),
+        [
+            (5, "MyDeck::01-Frequent"),
+            (4, "MyDeck::02-Common"),
+            (3, "MyDeck::02-Common"),
+            (2, "MyDeck::03-Rare"),
+            (1, "MyDeck::03-Rare"),
+        ],
+    )
+    def test_frequency_ratingでデッキと星の数が決まる(self, rating, deck):
+        result = main.create_formatted_data(
+            "MyDeck", "I love it.", "love", "love-abc123", _make_response_dict(rating), "base64data", "![[love-abc123-example.mp3]]"
         )
-
-    def test_frequency_rating_5はFrequentデッキになる(self, main_mod):
-        result = self._call(main_mod, 5)
-        assert result["target_deck"] == "MyDeck::01-Frequent"
-
-    def test_frequency_rating_4はCommonデッキになる(self, main_mod):
-        result = self._call(main_mod, 4)
-        assert result["target_deck"] == "MyDeck::02-Common"
-
-    def test_frequency_rating_3はCommonデッキになる(self, main_mod):
-        result = self._call(main_mod, 3)
-        assert result["target_deck"] == "MyDeck::02-Common"
-
-    def test_frequency_rating_2はRareデッキになる(self, main_mod):
-        result = self._call(main_mod, 2)
-        assert result["target_deck"] == "MyDeck::03-Rare"
-
-    def test_frequency_rating_1はRareデッキになる(self, main_mod):
-        result = self._call(main_mod, 1)
-        assert result["target_deck"] == "MyDeck::03-Rare"
-
-    def test_rating_star_は星n個になる(self, main_mod):
-        for rating in range(1, 6):
-            result = self._call(main_mod, rating)
-            assert result["rating_star"] == "★" * rating, f"rating {rating} failed"
+        assert result["target_deck"] == deck
+        assert result["rating_star"] == _STAR * rating
 
 
 # ---------------------------------------------------------------------------
@@ -168,25 +122,21 @@ class TestCreateFormattedDataDeckRouting:
 
 
 class TestExampleSentenceSplitting:
-    def _call(self, main_mod, example_sentence):
+    def _call(self, example_sentence):
         rd = _make_response_dict(3, example_sentence=example_sentence)
-        return main_mod.create_formatted_data(
+        return main.create_formatted_data(
             "Deck", "I test it.", "test", "test-abc123", rd, "b64", "![[test-example.mp3]]"
         )
 
-    def test_全角括弧ありの例文は英語と日本語に分割される(self, main_mod):
-        result = self._call(main_mod, "I love programming.（私はプログラミングが好きです）")
+    def test_全角括弧ありの例文は英語と日本語に分割される(self):
+        result = self._call("I love programming.（私はプログラミングが好きです）")
         assert result["ex_sentence_english"] == "I love programming."
         assert result["ex_sentence_japanese"] == "私はプログラミングが好きです"
 
-    def test_全角括弧なしの場合は日本語が空文字になる(self, main_mod):
-        result = self._call(main_mod, "I love programming.")
+    def test_全角括弧なしの場合は日本語が空文字になる(self):
+        result = self._call("I love programming.")
         assert result["ex_sentence_english"] == "I love programming."
         assert result["ex_sentence_japanese"] == ""
-
-    def test_例文内の単語がboldに置換される(self, main_mod):
-        result = self._call(main_mod, "I love test.（テストが好き）")
-        assert "**test**" in result["formatted_ex_english"]
 
 
 # ---------------------------------------------------------------------------
@@ -194,72 +144,49 @@ class TestExampleSentenceSplitting:
 # ---------------------------------------------------------------------------
 
 
+def _highlighted(sentence, word):
+    result = main.create_formatted_data(
+        "Deck", sentence, word, "x-abc", _make_response_dict(3), "b64", "![[x-abc-example.mp3]]"
+    )
+    return result["highlighted_sentence"]
+
+
 class TestHighlightedSentence:
-    def test_wordが二重イコールで囲まれる(self, main_mod):
-        rd = _make_response_dict(3)
-        result = main_mod.create_formatted_data(
-            "Deck", "I love coding.", "love", "love-abc", rd, "b64", "![[love-abc-example.mp3]]"
-        )
-        assert result["highlighted_sentence"] == "I ==love== coding."
+    def test_wordが二重イコールで囲まれる(self):
+        assert _highlighted("I love coding.", "love") == "I ==love== coding."
 
-    def test_対象wordが複数箇所にある場合すべて置換される(self, main_mod):
-        rd = _make_response_dict(3)
-        result = main_mod.create_formatted_data(
-            "Deck", "love is love.", "love", "love-abc", rd, "b64", "![[love-abc-example.mp3]]"
-        )
+    def test_対象wordが複数箇所にある場合すべて置換される(self):
         # 単語境界で全箇所を置換する。末尾のピリオドはそのまま残る
-        assert result["highlighted_sentence"] == "==love== is ==love==."
+        assert _highlighted("love is love.", "love") == "==love== is ==love==."
 
-    def test_部分一致する語は置換されない_単語境界(self, main_mod):
+    def test_完全一致する語のみ置換される_部分一致は除外(self):
         # word="run" が "running" の中で "==run==ning" にならないこと（bug #7）
-        rd = _make_response_dict(3)
-        result = main_mod.create_formatted_data(
-            "Deck", "She is running.", "run", "run-abc", rd, "b64", "![[run-abc-example.mp3]]"
-        )
-        assert result["highlighted_sentence"] == "She is running."
+        assert _highlighted("I run while running.", "run") == "I ==run== while running."
 
-    def test_完全一致する語のみ置換される_部分一致は除外(self, main_mod):
-        rd = _make_response_dict(3)
-        result = main_mod.create_formatted_data(
-            "Deck", "I run while running.", "run", "run-abc", rd, "b64", "![[run-abc-example.mp3]]"
-        )
-        assert result["highlighted_sentence"] == "I ==run== while running."
-
-    def test_正規表現メタ文字を含むwordも安全に置換される(self, main_mod):
+    def test_正規表現メタ文字を含むwordも安全に置換される(self):
         # word に "." 等が含まれても regex として解釈されないこと（re.escape）
-        rd = _make_response_dict(3)
-        result = main_mod.create_formatted_data(
-            "Deck", "Visit example.com now.", "example.com", "ex-abc", rd, "b64", "![[ex-abc-example.mp3]]"
-        )
-        assert result["highlighted_sentence"] == "Visit ==example.com== now."
+        assert _highlighted("Visit example.com now.", "example.com") == "Visit ==example.com== now."
 
-    def test_バックスラッシュを含むwordでも置換テンプレートとして解釈されない(self, main_mod):
+    def test_バックスラッシュを含むwordでも置換テンプレートとして解釈されない(self):
         # repl 側に word が埋め込まれるため、re.sub のテンプレート展開（\1 や \g<0>）で
         # 壊れないことを固定する
-        rd = _make_response_dict(3)
-        result = main_mod.create_formatted_data(
-            "Deck", r"Path is C:\1 here.", r"C:\1", "ex-abc", rd, "b64", "![[ex.mp3]]"
-        )
-        assert result["highlighted_sentence"] == r"Path is ==C:\1== here."
+        assert _highlighted(r"Path is C:\1 here.", r"C:\1") == r"Path is ==C:\1== here."
 
 
 class TestExampleBoldWordBoundary:
-    def test_例文boldも部分一致しない_単語境界(self, main_mod):
-        # bug #7: formatted_ex_english の **word** 置換も単語境界を考慮する
-        rd = _make_response_dict(3, example_sentence="I am running fast.（速く走る）")
-        result = main_mod.create_formatted_data(
+    def _formatted_ex_english(self, example_sentence):
+        rd = _make_response_dict(3, example_sentence=example_sentence)
+        result = main.create_formatted_data(
             "Deck", "irrelevant", "run", "run-abc", rd, "b64", "![[run-abc-example.mp3]]"
         )
-        # "running" の中の "run" は bold されない
-        assert "**run**ning" not in result["formatted_ex_english"]
-        assert result["formatted_ex_english"] == "*I am running fast.*"
+        return result["formatted_ex_english"]
 
-    def test_例文の完全一致語はboldされる(self, main_mod):
-        rd = _make_response_dict(3, example_sentence="I run fast.（速く走る）")
-        result = main_mod.create_formatted_data(
-            "Deck", "irrelevant", "run", "run-abc", rd, "b64", "![[run-abc-example.mp3]]"
-        )
-        assert result["formatted_ex_english"] == "*I **run** fast.*"
+    def test_例文boldも部分一致しない_単語境界(self):
+        # bug #7: formatted_ex_english の **word** 置換も単語境界を考慮する
+        assert self._formatted_ex_english("I am running fast.（速く走る）") == "*I am running fast.*"
+
+    def test_例文の完全一致語はboldされる(self):
+        assert self._formatted_ex_english("I run fast.（速く走る）") == "*I **run** fast.*"
 
 
 # ---------------------------------------------------------------------------
@@ -268,28 +195,22 @@ class TestExampleBoldWordBoundary:
 
 
 class TestSynonymsAntonyms:
-    def _call(self, main_mod, synonyms, antonyms):
+    def _call(self, synonyms, antonyms):
         rd = _make_response_dict(3)
         rd["synonyms"] = synonyms
         rd["antonyms"] = antonyms
-        return main_mod.create_formatted_data(
+        return main.create_formatted_data(
             "Deck", "I like it.", "like", "like-abc", rd, "b64", "![[like-abc-example.mp3]]"
         )
 
-    def test_synonymsがカンマ結合される(self, main_mod):
-        result = self._call(main_mod, ["enjoy", "love", "adore"], [])
+    def test_synonymsとantonymsがカンマ結合される(self):
+        result = self._call(["enjoy", "love", "adore"], ["dislike", "hate"])
         assert result["synonyms_str"] == "enjoy, love, adore"
-
-    def test_antonymsがカンマ結合される(self, main_mod):
-        result = self._call(main_mod, [], ["dislike", "hate"])
         assert result["antonyms_str"] == "dislike, hate"
 
-    def test_空リストのsynonymsは空文字になる(self, main_mod):
-        result = self._call(main_mod, [], [])
+    def test_空リストは空文字になる(self):
+        result = self._call([], [])
         assert result["synonyms_str"] == ""
-
-    def test_空リストのantonymsは空文字になる(self, main_mod):
-        result = self._call(main_mod, [], [])
         assert result["antonyms_str"] == ""
 
 
@@ -299,37 +220,18 @@ class TestSynonymsAntonyms:
 
 
 class TestCreateAnkiTemplate:
-    def _make_json_data(self, main_mod):
+    def test_Obsidian_to_Ankiの区切りとデッキと主要フィールドの行を持つ(self):
         rd = _make_response_dict(4)
-        return main_mod.create_formatted_data(
+        json_data = main.create_formatted_data(
             "MyDeck", "I test it.", "test", "test-abc", rd, "b64data", "![[test-abc-example.mp3]]"
         )
+        lines = main.create_anki_template(json_data, "test", "Drama", "![[test-abc.mp3]]").splitlines()
 
-    def test_TARGET_DECK行が含まれる(self, main_mod):
-        json_data = self._make_json_data(main_mod)
-        template = main_mod.create_anki_template(json_data, "test", "Drama", "![[test-abc.mp3]]")
-        assert "TARGET DECK:" in template
-
-    def test_START行が含まれる(self, main_mod):
-        json_data = self._make_json_data(main_mod)
-        template = main_mod.create_anki_template(json_data, "test", "Drama", "![[test-abc.mp3]]")
-        assert "START" in template
-
-    def test_END行が含まれる(self, main_mod):
-        json_data = self._make_json_data(main_mod)
-        template = main_mod.create_anki_template(json_data, "test", "Drama", "![[test-abc.mp3]]")
-        assert "END" in template
-
-    def test_主要フィールド行が含まれる(self, main_mod):
-        json_data = self._make_json_data(main_mod)
-        template = main_mod.create_anki_template(json_data, "test", "Drama", "![[test-abc.mp3]]")
-        for field in ["Sentence:", "Word:", "IPA:", "Definition:", "Tags:"]:
-            assert field in template, f"Field '{field}' not found in template"
-
-    def test_target_deck名がTARGET_DECK行に反映される(self, main_mod):
-        json_data = self._make_json_data(main_mod)
-        template = main_mod.create_anki_template(json_data, "test", "Drama", "![[test-abc.mp3]]")
-        assert "MyDeck::02-Common" in template
+        assert "TARGET DECK: MyDeck::02-Common" in lines
+        assert "START" in lines
+        assert "END" in lines
+        for line in ["Sentence: I ==test== it.", "Word: test", "IPA: /test/", "Definition: definition", "Tags: Drama"]:
+            assert line in lines, f"'{line}' not found in template"
 
 
 # ---------------------------------------------------------------------------
@@ -338,22 +240,19 @@ class TestCreateAnkiTemplate:
 
 
 class TestCreatePrompt:
-    def test_sentenceがプロンプトに埋め込まれる(self, main_mod):
-        prompt = main_mod.create_prompt("She runs fast.", "runs", "Other")
-        assert "She runs fast." in prompt
+    def test_sentenceとwordがプロンプトに埋め込まれる(self):
+        prompt = main.create_prompt("She runs fast.", "runs", "Other")
+        assert "「She runs fast.」" in prompt
+        assert "「runs」" in prompt
 
-    def test_wordがプロンプトに埋め込まれる(self, main_mod):
-        prompt = main_mod.create_prompt("She runs fast.", "runs", "Other")
-        assert "runs" in prompt
-
-    def test_tag_Otherのときは前置きが入らない(self, main_mod):
-        prompt = main_mod.create_prompt("She runs fast.", "runs", "Other")
+    def test_tag_Otherのときは前置きが入らない(self):
+        prompt = main.create_prompt("She runs fast.", "runs", "Other")
         # tag が "Other" のとき「『Other』を視聴していた時に登場した、」という前置きがない
         assert "『Other』" not in prompt
         assert "視聴していた時に登場した" not in prompt
 
-    def test_tag_がOther以外のときは前置きが入る(self, main_mod):
-        prompt = main_mod.create_prompt("She runs fast.", "runs", "Breaking Bad")
+    def test_tag_がOther以外のときは前置きが入る(self):
+        prompt = main.create_prompt("She runs fast.", "runs", "Breaking Bad")
         assert "『Breaking Bad』" in prompt
         assert "視聴していた時に登場した" in prompt
 
@@ -404,21 +303,19 @@ class TestEnvBool:
 @pytest.fixture(scope="session")
 def flask_app():
     """functions_framework の test_client を使って Flask アプリを作る。"""
-    os.environ.setdefault("GEMINI_API_KEY", "test-gemini-key")
-    with patch("google.genai.Client"):
-        app = __import__("functions_framework").create_app(
-            "main_function",
-            str(
-                __import__("pathlib")
-                .Path(__file__)
-                .parent.parent / "main.py"
-            ),
-        )
+    app = functions_framework.create_app("main_function", str(Path(__file__).parent.parent / "main.py"))
     app.config["TESTING"] = True
     return app
 
 
 _API_KEY = "test-api-key"
+
+_PAYLOAD = {
+    "target_deck_name": "TestDeck",
+    "sentence": "I run fast.",
+    "word": "run",
+    "tag": "Other",
+}
 
 
 @pytest.fixture()
@@ -448,14 +345,8 @@ class TestMainFunctionAuthorization:
     def test_正しいBearerトークンが無ければ401を返しGeminiを呼ばない(
         self, anonymous_client, headers
     ):
-        payload = {
-            "target_deck_name": "Deck",
-            "sentence": "I run.",
-            "word": "run",
-            "tag": "Other",
-        }
         with patch("main.analysis_words_by_gemini") as gemini:
-            resp = anonymous_client.post("/", json=payload, headers=headers)
+            resp = anonymous_client.post("/", json=_PAYLOAD, headers=headers)
 
         assert resp.status_code == 401
         gemini.assert_not_called()
@@ -465,11 +356,7 @@ class TestMainFunctionAuthorization:
     ):
         monkeypatch.delenv("CARD_GENERATOR_API_KEY")
         with patch("main.analysis_words_by_gemini") as gemini:
-            resp = anonymous_client.post(
-                "/",
-                json={"target_deck_name": "D", "sentence": "s", "word": "w", "tag": "t"},
-                headers={"Authorization": "Bearer "},
-            )
+            resp = anonymous_client.post("/", json=_PAYLOAD, headers={"Authorization": "Bearer "})
 
         assert resp.status_code != 200
         gemini.assert_not_called()
@@ -498,142 +385,56 @@ def _minimal_gemini_response():
     }
 
 
+@pytest.fixture()
+def external_apis():
+    """Gemini と gTTS をモックする。"""
+    with (
+        patch("main.analysis_words_by_gemini", return_value=_minimal_gemini_response()),
+        patch("main.generate_audio_clip", return_value=("base64audiodata", "![[run-abc123.mp3]]")),
+    ):
+        yield
+
+
 class TestMainFunctionHTTPHandler:
     def test_非JSONリクエストは415を返す(self, client):
         resp = client.post("/", data="plain text", content_type="text/plain")
         assert resp.status_code == 415
 
-    def test_必須フィールド欠落は400を返す(self, client):
-        # target_deck_name が欠けている
-        payload = {"sentence": "I run.", "word": "run", "tag": "Other"}
+    @pytest.mark.parametrize("missing", ["target_deck_name", "sentence", "word", "tag"])
+    def test_必須フィールド欠落は400を返す(self, client, missing):
+        payload = {k: v for k, v in _PAYLOAD.items() if k != missing}
         resp = client.post("/", json=payload)
         assert resp.status_code == 400
 
-    def test_必須フィールドsentence欠落は400を返す(self, client):
-        payload = {"target_deck_name": "Deck", "word": "run", "tag": "Other"}
-        resp = client.post("/", json=payload)
-        assert resp.status_code == 400
-
-    def test_必須フィールドword欠落は400を返す(self, client):
-        payload = {"target_deck_name": "Deck", "sentence": "I run.", "tag": "Other"}
-        resp = client.post("/", json=payload)
-        assert resp.status_code == 400
-
-    def test_必須フィールドtag欠落は400を返す(self, client):
-        payload = {"target_deck_name": "Deck", "sentence": "I run.", "word": "run"}
-        resp = client.post("/", json=payload)
-        assert resp.status_code == 400
-
-    def test_正常系200でanki_templateが含まれる(self, client, monkeypatch):
-        gemini_response = _minimal_gemini_response()
-        audio_tuple = ("base64audiodata", "![[run-abc123.mp3]]")
-
-        with (
-            patch("main.analysis_words_by_gemini", return_value=gemini_response),
-            patch("main.generate_audio_clip", return_value=audio_tuple),
-        ):
-            payload = {
-                "target_deck_name": "TestDeck",
-                "sentence": "I run fast.",
-                "word": "run",
-                "tag": "Other",
-            }
-            resp = client.post("/", json=payload)
+    def test_正常系200でカードと音声とデッキを返す(self, client, external_apis):
+        resp = client.post("/", json=_PAYLOAD)
 
         assert resp.status_code == 200
         body = resp.get_json()
-        assert "anki_template" in body
-
-    def test_正常系レスポンスにaudio_base64が含まれる(self, client):
-        gemini_response = _minimal_gemini_response()
-        audio_tuple = ("base64audiodata", "![[run-abc123.mp3]]")
-
-        with (
-            patch("main.analysis_words_by_gemini", return_value=gemini_response),
-            patch("main.generate_audio_clip", return_value=audio_tuple),
-        ):
-            payload = {
-                "target_deck_name": "TestDeck",
-                "sentence": "I run fast.",
-                "word": "run",
-                "tag": "Other",
-            }
-            resp = client.post("/", json=payload)
-
-        assert resp.status_code == 200
-        body = resp.get_json()
-        assert "audio_base64" in body
-
-    def test_正常系レスポンスにtarget_deckが含まれる(self, client):
-        gemini_response = _minimal_gemini_response()
-        audio_tuple = ("base64audiodata", "![[run-abc123.mp3]]")
-
-        with (
-            patch("main.analysis_words_by_gemini", return_value=gemini_response),
-            patch("main.generate_audio_clip", return_value=audio_tuple),
-        ):
-            payload = {
-                "target_deck_name": "TestDeck",
-                "sentence": "I run fast.",
-                "word": "run",
-                "tag": "Other",
-            }
-            resp = client.post("/", json=payload)
-
-        assert resp.status_code == 200
-        body = resp.get_json()
-        assert "target_deck" in body
+        assert "TARGET DECK: TestDeck::01-Frequent" in body["anki_template"]
+        assert body["audio_base64"] == "base64audiodata"
         # frequency_rating=5 → Frequent
         assert body["target_deck"] == "TestDeck::01-Frequent"
 
-    def test_USE_NOTION_falseのときsave_to_notionが呼ばれない(self, client, monkeypatch):
+    def test_USE_NOTION_falseのときsave_to_notionが呼ばれない(self, client, external_apis, monkeypatch):
         monkeypatch.setenv("USE_NOTION", "false")
-        gemini_response = _minimal_gemini_response()
-        audio_tuple = ("base64audiodata", "![[run-abc123.mp3]]")
 
-        with (
-            patch("main.analysis_words_by_gemini", return_value=gemini_response),
-            patch("main.generate_audio_clip", return_value=audio_tuple),
-            patch("main.save_to_notion") as mock_notion,
-        ):
-            payload = {
-                "target_deck_name": "TestDeck",
-                "sentence": "I run fast.",
-                "word": "run",
-                "tag": "Other",
-            }
-            resp = client.post("/", json=payload)
+        with patch("main.save_to_notion") as mock_notion:
+            resp = client.post("/", json=_PAYLOAD)
 
         assert resp.status_code == 200
         mock_notion.assert_not_called()
 
-    def test_USE_NOTION_trueのときsave_to_notionが別スレッドで呼ばれる(self, client, monkeypatch):
+    def test_USE_NOTION_trueのときsave_to_notionが別スレッドで呼ばれる(self, client, external_apis, monkeypatch):
         monkeypatch.setenv("USE_NOTION", "true")
-        gemini_response = _minimal_gemini_response()
-        audio_tuple = ("base64audiodata", "![[run-abc123.mp3]]")
-        notion_called = []
+        called = threading.Event()
 
-        def fake_notion(*args, **kwargs):
-            notion_called.append(True)
-
-        with (
-            patch("main.analysis_words_by_gemini", return_value=gemini_response),
-            patch("main.generate_audio_clip", return_value=audio_tuple),
-            patch("main.save_to_notion", side_effect=fake_notion),
-        ):
-            payload = {
-                "target_deck_name": "TestDeck",
-                "sentence": "I run fast.",
-                "word": "run",
-                "tag": "Other",
-            }
-            resp = client.post("/", json=payload)
-            # daemon スレッドが完了するのを少し待つ
-            import time
-            time.sleep(0.3)
+        with patch("main.save_to_notion", side_effect=lambda *args: called.set()):
+            resp = client.post("/", json=_PAYLOAD)
+            # 保存はレスポンスを待たせない daemon スレッドで走るので、呼ばれるまで待つ
+            assert called.wait(timeout=5), "save_to_notion should have been called"
 
         assert resp.status_code == 200
-        assert len(notion_called) > 0, "save_to_notion should have been called"
 
 
 # ---------------------------------------------------------------------------
@@ -641,151 +442,93 @@ class TestMainFunctionHTTPHandler:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture()
+def notion_env(monkeypatch):
+    monkeypatch.setenv("NOTION_TOKEN", "test-token")
+    monkeypatch.setenv("NOTION_DB_ID", "test-db-id")
+
+
+def _notion_response(ok=True, status_code=200, text=""):
+    response = MagicMock()
+    response.ok = ok
+    response.status_code = status_code
+    response.text = text
+    response.json.return_value = {"object": "page"}
+    return response
+
+
 class TestSaveToNotion:
-    def test_NOTION_TOKEN未設定のときNoneを返しrequests_postを呼ばない(self, main_mod, monkeypatch):
+    def test_NOTION_TOKEN未設定のときNoneを返しrequests_postを呼ばない(self, monkeypatch):
         monkeypatch.delenv("NOTION_TOKEN", raising=False)
         monkeypatch.delenv("NOTION_DB_ID", raising=False)
 
-        with patch("main.requests.post") as mock_post:
-            result = main_mod.save_to_notion({}, "sentence", "word", "tag")
+        with patch("app.notion.requests.post") as mock_post:
+            result = main.save_to_notion({}, "sentence", "word", "tag")
 
         assert result is None
         mock_post.assert_not_called()
 
-    def test_NOTION_DB_ID未設定のときNoneを返しrequests_postを呼ばない(self, main_mod, monkeypatch):
+    def test_NOTION_DB_ID未設定のときNoneを返しrequests_postを呼ばない(self, monkeypatch):
         monkeypatch.setenv("NOTION_TOKEN", "test-token")
         monkeypatch.delenv("NOTION_DB_ID", raising=False)
 
-        with patch("main.requests.post") as mock_post:
-            result = main_mod.save_to_notion({}, "sentence", "word", "tag")
+        with patch("app.notion.requests.post") as mock_post:
+            result = main.save_to_notion({}, "sentence", "word", "tag")
 
         assert result is None
         mock_post.assert_not_called()
 
-    def test_環境変数設定済みのときrequests_postが呼ばれる(self, main_mod, monkeypatch):
-        monkeypatch.setenv("NOTION_TOKEN", "test-token")
-        monkeypatch.setenv("NOTION_DB_ID", "test-db-id")
-
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {"object": "page"}
-
-        with patch("main.requests.post", return_value=mock_response) as mock_post:
-            json_data = {
-                "contextual_translation": "意訳",
-                "precise_translation": "正確訳",
-                "frequency_rating": 3,
-                "rating_star": "★★★",
-                "ipa": "/test/",
-                "part_of_speech": "verb",
-                "english_definition": "def",
-                "japanese_meaning": "意味",
-                "ex_sentence_english": "I run.",
-                "ex_sentence_japanese": "私は走る",
-                "synonyms_str": "jog",
-                "antonyms_str": "stop",
-                "core_meaning": "核心",
-                "idioms": "",
-                "slang": "",
-                "japanese_usage": "",
-                "memory_aids": "",
-                "terminology": "",
-                "explanation": "説明",
-                "obsidian_uri": "obsidian://test",
-                "playphrase_me_url": "https://playphrase.me",
-                "target_deck": "Deck::02-Common",
-                "job_id": "abc-123",
-            }
-            result = main_mod.save_to_notion(json_data, "I run.", "run", "Drama")
-
-        mock_post.assert_called_once()
-
-    def test_2xxレスポンスは成功扱いでjsonを返す(self, main_mod, monkeypatch):
+    def test_2xxレスポンスは成功扱いでjsonを返す(self, notion_env):
         # bug #8: status_code != 200 ではなく response.ok 相当で判定する。
         # 201 等の 2xx も成功とみなす。
-        monkeypatch.setenv("NOTION_TOKEN", "test-token")
-        monkeypatch.setenv("NOTION_DB_ID", "test-db-id")
-
-        mock_response = MagicMock()
-        mock_response.ok = True
-        mock_response.status_code = 201
-        mock_response.json.return_value = {"object": "page"}
-
-        with patch("main.requests.post", return_value=mock_response):
-            result = main_mod.save_to_notion({}, "I run.", "run", "Drama")
+        with patch("app.notion.requests.post", return_value=_notion_response(status_code=201)):
+            result = main.save_to_notion({}, "I run.", "run", "Drama")
 
         assert result == {"object": "page"}
 
-    def test_requests_postにtimeoutが渡される(self, main_mod, monkeypatch):
+    def test_requests_postにtimeoutが渡される(self, notion_env):
         # bug #8: timeout が無いとワーカースレッドが無限ブロックしうる。
-        monkeypatch.setenv("NOTION_TOKEN", "test-token")
-        monkeypatch.setenv("NOTION_DB_ID", "test-db-id")
-
-        mock_response = MagicMock()
-        mock_response.ok = True
-        mock_response.json.return_value = {"object": "page"}
-
-        with patch("main.requests.post", return_value=mock_response) as mock_post:
-            main_mod.save_to_notion({}, "I run.", "run", "Drama")
+        with patch("app.notion.requests.post", return_value=_notion_response()) as mock_post:
+            main.save_to_notion({}, "I run.", "run", "Drama")
 
         assert mock_post.call_args.kwargs.get("timeout") is not None
 
-    def test_4xxレスポンスはNoneを返す(self, main_mod, monkeypatch):
-        monkeypatch.setenv("NOTION_TOKEN", "test-token")
-        monkeypatch.setenv("NOTION_DB_ID", "test-db-id")
-
-        mock_response = MagicMock()
-        mock_response.ok = False
-        mock_response.status_code = 400
-        mock_response.text = "bad request"
-
-        with patch("main.requests.post", return_value=mock_response):
-            result = main_mod.save_to_notion({}, "I run.", "run", "Drama")
+    def test_4xxレスポンスはNoneを返す(self, notion_env):
+        with patch("app.notion.requests.post", return_value=_notion_response(ok=False, status_code=400, text="bad request")):
+            result = main.save_to_notion({}, "I run.", "run", "Drama")
 
         assert result is None
 
-    def test_payload_propertiesにWordとSentenceが構築される(self, main_mod, monkeypatch):
-        monkeypatch.setenv("NOTION_TOKEN", "test-token")
-        monkeypatch.setenv("NOTION_DB_ID", "test-db-id")
+    def test_payload_propertiesにWordとSentenceが構築される(self, notion_env):
+        json_data = {
+            "contextual_translation": "意訳",
+            "precise_translation": "正確訳",
+            "frequency_rating": 3,
+            "rating_star": _STAR * 3,
+            "ipa": "/test/",
+            "part_of_speech": "verb",
+            "english_definition": "def",
+            "japanese_meaning": "意味",
+            "ex_sentence_english": "I run.",
+            "ex_sentence_japanese": "私は走る",
+            "synonyms_str": "jog",
+            "antonyms_str": "stop",
+            "core_meaning": "核心",
+            "idioms": "",
+            "slang": "",
+            "japanese_usage": "",
+            "memory_aids": "",
+            "terminology": "",
+            "explanation": "説明",
+            "obsidian_uri": "obsidian://test",
+            "playphrase_me_url": "https://playphrase.me",
+            "target_deck": "Deck::02-Common",
+            "job_id": "abc-123",
+        }
+        with patch("app.notion.requests.post", return_value=_notion_response()) as mock_post:
+            main.save_to_notion(json_data, "I run fast.", "run", "Drama")
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {"object": "page"}
-
-        with patch("main.requests.post", return_value=mock_response) as mock_post:
-            json_data = {
-                "contextual_translation": "意訳",
-                "precise_translation": "正確訳",
-                "frequency_rating": 3,
-                "rating_star": "★★★",
-                "ipa": "/test/",
-                "part_of_speech": "verb",
-                "english_definition": "def",
-                "japanese_meaning": "意味",
-                "ex_sentence_english": "I run.",
-                "ex_sentence_japanese": "私は走る",
-                "synonyms_str": "jog",
-                "antonyms_str": "stop",
-                "core_meaning": "核心",
-                "idioms": "",
-                "slang": "",
-                "japanese_usage": "",
-                "memory_aids": "",
-                "terminology": "",
-                "explanation": "説明",
-                "obsidian_uri": "obsidian://test",
-                "playphrase_me_url": "https://playphrase.me",
-                "target_deck": "Deck::02-Common",
-                "job_id": "abc-123",
-            }
-            main_mod.save_to_notion(json_data, "I run fast.", "run", "Drama")
-
-        call_kwargs = mock_post.call_args
-        payload = call_kwargs[1]["json"] if call_kwargs[1] else call_kwargs[0][1]
-        properties = payload["properties"]
-
-        assert "Word" in properties
-        # Word フィールドの content が "run" になっている
+        mock_post.assert_called_once()
+        properties = mock_post.call_args.kwargs["json"]["properties"]
         assert properties["Word"]["title"][0]["text"]["content"] == "run"
-        assert "Sentence" in properties
         assert properties["Sentence"]["rich_text"][0]["text"]["content"] == "I run fast."

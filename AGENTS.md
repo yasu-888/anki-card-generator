@@ -26,5 +26,6 @@ AI がこのリポジトリで作業するときのルール。
 
 ## 検証
 
-- テスト: `uv run pytest`（外部 API はモック済み、ネットワーク不要）
-- 依存変更時: `uv export --format requirements-txt --no-dev > requirements.txt` を忘れない（Cloud Run buildpack は pyproject 非対応。詳細は README）。
+- テスト: `uv run pytest`（全件約 1 秒。外部 API はモック済み、ネットワーク不要）。CI が push と PR で同じものを回す。
+- 依存変更時は `uv export --format requirements-txt --no-dev > requirements.txt` で書き出し直す（Cloud Run buildpack は pyproject 非対応。詳細は README）。忘れると `tests/test_requirements.py` が落ちる。
+- 環境変数の名前を足す・消すときは `cloudbuild.yaml` と `.env.example` を合わせる。ずれると `tests/test_cloudbuild.py` と `tests/test_env_example.py` が落ちる。
